@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="sl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PowerGuard</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#121418">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px 16px 90px;
+    font-family: -apple-system, system-ui, sans-serif;
+    background: #121418; color: #e8e8ea;
+  }
+  h1 { font-size: 20px; margin: 4px 0 16px; }
+  .card {
+    background: #1c1f26; border-radius: 14px; padding: 14px 16px;
+    margin-bottom: 12px; border: 1px solid #2a2e37;
+  }
+  .card.state-normal { border-left: 4px solid #3ddc84; }
+  .card.state-power_off { border-left: 4px solid #ff5c5c; }
+  .card.state-grace { border-left: 4px solid #f5b942; }
+  .card.state-offline { border-left: 4px solid #555a66; opacity: 0.7; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .name { font-weight: 600; font-size: 16px; }
+  .badge {
+    font-size: 12px; padding: 3px 9px; border-radius: 20px; white-space: nowrap;
+  }
+  .state-normal .badge { background: #16351f; color: #3ddc84; }
+  .state-power_off .badge { background: #3a1313; color: #ff5c5c; }
+  .state-grace .badge { background: #3a2c0c; color: #f5b942; }
+  .state-offline .badge { background: #26282e; color: #888; }
+  .meta { font-size: 13px; color: #9aa0ab; margin-top: 6px; line-height: 1.5; }
+  .actions { display: flex; gap: 8px; margin-top: 10px; }
+  button {
+    border: none; border-radius: 10px; padding: 9px 14px; font-size: 14px;
+    background: #2a2e37; color: #e8e8ea; cursor: pointer;
+  }
+  button.danger { background: #4a1717; color: #ff8585; }
+  button:active { opacity: 0.7; }
+  .fab {
+    position: fixed; bottom: 20px; right: 20px; width: 56px; height: 56px;
+    border-radius: 50%; background: #3ddc84; color: #0b0c0e; font-size: 28px;
+    display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 14px rgba(0,0,0,.4);
+  }
+  dialog {
+    border: none; border-radius: 14px; background: #1c1f26; color: #e8e8ea;
+    padding: 20px; width: min(90vw, 360px);
+  }
+  dialog::backdrop { background: rgba(0,0,0,.5); }
+  label { display: block; font-size: 13px; color: #9aa0ab; margin: 10px 0 4px; }
+  input {
+    width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #2a2e37;
+    background: #121418; color: #e8e8ea; font-size: 15px;
+  }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+  .empty { color: #9aa0ab; font-size: 14px; margin-top: 30px; text-align: center; }
+  .hint { font-size: 12px; color: #6a7078; margin-top: 18px; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <h1>PowerGuard</h1>
+  <div id="list"></div>
+  <div id="empty" class="empty" style="display:none">Ni dodanih naprav. Dodaj jih z + spodaj.</div>
+  <div class="hint">
+    Deluje brez streznika - vsaka naprava se klice neposredno po lokalnem omrezju.
+    Ce ime &lt;naprava&gt;.local ne deluje na tvojem telefonu, vnesi kar njen IP.
+  </div>
+
+  <div class="fab" onclick="openAddDialog()">+</div>
+
+  <dialog id="addDialog">
+    <h3 style="margin-top:0">Dodaj napravo</h3>
+    <label>Prikazano ime</label>
+    <input id="fName" placeholder="npr. Streznik - garaza">
+    <label>Naslov (ime.local ali IP)</label>
+    <input id="fHost" placeholder="npr. guard_1.local ali 192.168.1.50">
+    <label>API kljuc (ce je nastavljen na napravi)</label>
+    <input id="fKey" placeholder="prazno, ce brez kljuca">
+    <div class="dialog-actions">
+      <button onclick="closeAddDialog()">Prekliči</button>
+      <button class="danger" onclick="saveDevice()" style="background:#16351f;color:#3ddc84">Shrani</button>
+    </div>
+  </dialog>
+
+<script>
+const STORAGE_KEY = "powerguard_devices";
+let devices = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+
+function persist() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(devices));
+}
+
+function openAddDialog() {
+  document.getElementById("fName").value = "";
+  document.getElementById("fHost").value = "";
+  document.getElementById("fKey").value = "";
+  document.getElementById("addDialog").showModal();
+}
+function closeAddDialog() { document.getElementById("addDialog").close(); }
+
+// crypto.randomUUID() zahteva "secure context" (HTTPS ali localhost) -
+// naprave se odpirajo prek navadnega http://<ip>, zato lasten generator.
+function makeId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+
+function saveDevice() {
+  const name = document.getElementById("fName").value.trim();
+  const host = document.getElementById("fHost").value.trim();
+  const key = document.getElementById("fKey").value.trim();
+  if (!host) return;
+  devices.push({ id: makeId(), name: name || host, host, key });
+  persist();
+  closeAddDialog();
+  render();
+  pollAll();
+}
+
+function removeDevice(id) {
+  devices = devices.filter(d => d.id !== id);
+  persist();
+  render();
+}
+
+async function fetchStatus(dev) {
+  try {
+    const res = await fetch(`http://${dev.host}/status`, { cache: "no-store" });
+    if (!res.ok) throw new Error("http " + res.status);
+    return await res.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+async function sendReset(dev) {
+  if (!confirm(`Rocno sprozi power-cycle za "${dev.name}"?`)) return;
+  const url = `http://${dev.host}/reset` + (dev.key ? `?key=${encodeURIComponent(dev.key)}` : "");
+  try {
+    const res = await fetch(url, { method: "POST", cache: "no-store" });
+    if (!res.ok) alert("Napaka: naprava je zavrnila ukaz (napacen kljuc?).");
+  } catch (e) {
+    alert("Naprave ni mogoce doseci.");
+  }
+  pollAll();
+}
+
+function render(statuses = {}) {
+  const list = document.getElementById("list");
+  const empty = document.getElementById("empty");
+  empty.style.display = devices.length === 0 ? "block" : "none";
+  list.innerHTML = devices.map(d => {
+    const st = statuses[d.id];
+    const state = st ? st.state : "offline";
+    const targetLine = st
+      ? `Cilj: ${st.target} - ${st.target_ok ? "OK" : "NEDOSEGLJIV"} &middot; up ${Math.floor(st.uptime_s/60)} min`
+      : "Ni odgovora (preveri, ali je naprava na istem omrezju)";
+    const stateLabel = { normal: "V redu", power_off: "IZKLOP", grace: "ZAGANJA SE", offline: "NEDOSEGLJIVA" }[state];
+    return `
+      <div class="card state-${state}">
+        <div class="row">
+          <span class="name">${d.name}</span>
+          <span class="badge">${stateLabel}</span>
+        </div>
+        <div class="meta">${targetLine}</div>
+        <div class="actions">
+          <button class="danger" onclick="sendReset(devices.find(x=>x.id==='${d.id}'))">Rocni reset</button>
+          <button onclick="removeDevice('${d.id}')">Odstrani</button>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+async function pollAll() {
+  const statuses = {};
+  await Promise.all(devices.map(async d => {
+    statuses[d.id] = await fetchStatus(d);
+  }));
+  render(statuses);
+}
+
+render();
+pollAll();
+setInterval(pollAll, 10000);
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+</script>
+</body>
+</html>

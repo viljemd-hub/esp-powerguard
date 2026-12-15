@@ -1,0 +1,9 @@
+{
+  "name": "PowerGuard",
+  "short_name": "PowerGuard",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#121418",
+  "theme_color": "#121418",
+  "icons": []
+}
